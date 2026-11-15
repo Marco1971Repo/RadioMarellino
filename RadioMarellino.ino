@@ -10,9 +10,9 @@
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include <ESPmDNS.h>
-#include <ArduinoOTA.h>
+#include <ElegantOTA.h>
 // ── Versione Firmware ─────────────────────────────────────────────────────────
-#define FW_VERSION "1.1.1"
+#define FW_VERSION "1.3.0"
 // ── Struttura stazione ────────────────────────────────────────────────────────
 struct Station {
     String name;
@@ -22,9 +22,37 @@ struct Station {
 
 // Vettore globale stazioni in RAM
 std::vector<Station> stations;
-
 // ── Debug ─────────────────────────────────────────────────────────────────────
 //#define DEBUGGAME
+// ──────────────────────────────────────────────────────────────────────────────
+#if !defined(ARDUINO_ESP32_DEV) && !defined(ARDUINO_ESP32S3_DEV) && !defined(ARDUINO_YB_ESP32_S3_AMP)
+    #error "Scheda non riconosciuta: nessun blocco pin attivo"
+#endif
+#if defined(ARDUINO_ESP32_DEV)
+    // ── Pin I2S (Output puro, ottimi per DAC esterno) ────────────────────────────
+    #define I2S_DOUT 25
+    #define I2S_BCLK 26
+    #define I2S_LRCLK 27
+    // ── Pin Encoder Volume (KY-040) ──────────────────────────────────────────────
+    #define PIN_DT 18
+    #define PIN_CLK 19
+    #define PIN_SW 33
+    // Pulsante encoder volume → deep sleep (Pin RTC sicuro)
+    // ── Pin Encoder Stazioni ───────────────────────────────────────────────────── 
+    #define PIN_ST_DT 21 
+    #define PIN_ST_CLK 22 
+    #define PIN_ST_SW 23 
+    // ── Pin wakeup deep sleep (deve coincidere con PIN_SW ed essere RTC) ───────── 
+    #define PIN_WAKEUP 33 // Pin RTC (supporta gpio_hold_en in deep sleep)
+    // ── LED RGB WS2812B ────────────────────────────────────────────────────────── 
+    #define PIN_LED_RGB 32 
+    #define NUM_LEDS 8
+#endif
+#if CONFIG_IDF_TARGET_ESP32
+    #define EXT1_WAKE_MODE ESP_EXT1_WAKEUP_ALL_LOW   // ESP32 classico
+#else
+    #define EXT1_WAKE_MODE ESP_EXT1_WAKEUP_ANY_LOW   // S2/S3 e simili
+#endif
 #if defined(ARDUINO_ESP32S3_DEV)
     // ── Pin I2S ───────────────────────────────────────────────────────────────────
     #define I2S_DOUT   12
@@ -43,8 +71,8 @@ std::vector<Station> stations;
     //Pin wakeup deep sleep
     #define PIN_WAKEUP  9
     // ── LED RGB WS2812B ───────────────────────────────────────────────────────────
-    #define PIN_LED_RGB  7 //48
-    #define NUM_LEDS     8 //1
+    #define PIN_LED_RGB  48 //48 //7
+    #define NUM_LEDS     1 //1  //8
 #endif
 #if defined(ARDUINO_YB_ESP32_S3_AMP)
     // ── Pin Encoder Volume (KY-040) ───────────────────────────────────────────────
@@ -68,7 +96,11 @@ Adafruit_NeoPixel rgb(NUM_LEDS, PIN_LED_RGB, NEO_GRB + NEO_KHZ800);
 #define LED_OFF    rgb.Color(0,   0,   0)
 #define LED_OTA rgb.Color(0, 0,  255)   // OTA
 #define LED_RED    rgb.Color(255,   0,  0)   // modalità AP
-#define LED_PLAYING  rgb.Color(255,   75,  0)   // riproduzione
+#ifdef DEBUGGAME
+    #define LED_PLAYING  rgb.Color(255,   255,  255)   // riproduzione debug attivo
+#else
+    #define LED_PLAYING  rgb.Color(255,   75,  0)   // riproduzione
+#endif
 #define LED_TTS   rgb.Color(255,   55, 0)  // annuncio TTS
 #define LED_MAGENTA rgb.Color(255,   0, 255)  // attesa OTA
 #define LED_CONFIG rgb.Color(0, 200, 255)  // Configurazione
@@ -164,10 +196,12 @@ unsigned long presetStepLastTime = 0;
 
 // ── Watchdog Buffer Stream ────────────────────────────────────────────────────
 unsigned long streamStallStartTime = 0;
-const unsigned long STREAM_STALL_TIMEOUT_MS = 10000; // 10 secondi di buffer a zero = blocco
+uint32_t      lastBufferFilled     = 0;   // ultimo valore visto di inBufferFilled()
+const unsigned long STREAM_STALL_TIMEOUT_MS = 10000; // 10 secondi di buffer fermo (valore invariato) = blocco
 unsigned long streamStartPlayTime = 0;
 const unsigned long STREAM_GRACE_PERIOD_MS = 5000; // 5 secondi di tolleranza all'avvio
-
+// ── Watchdog WiFi disconnect ────────────────────────────────────────────────────
+const unsigned long WIFI_LOST_RESTART_MS = 5000;   // link giù da più di 5 s → riavvio
 // ── Credenziali WiFi ──────────────────────────────────────────────────────────
 String wifiSsid = "";
 String wifiPass = "";
@@ -214,7 +248,7 @@ const unsigned long PRESET_BLINK_MS = 150;
 
 // ── DIAG: log periodico RSSI/buffer per debug audio a scatti ──────────────────
 unsigned long lastDiagLogTime      = 0;
-const unsigned long DIAG_LOG_INTERVAL_MS = 2000;
+const unsigned long DIAG_LOG_INTERVAL_MS = 15000;
 uint32_t      diagLoopCounter      = 0;   // giri di loop() nell'ultima finestra
 unsigned long diagLoopWindowStart  = 0;
 uint32_t      diagLastLoopHz       = 0;   // giri di loop() al secondo, sull'ultima finestra
@@ -532,7 +566,7 @@ void goToDeepSleep() {
     logSuSeriale(F("[SLEEP] Entro in deep sleep.\n"));
     Serial.flush();
     ledPinSleepHold(true);
-    esp_sleep_enable_ext1_wakeup(1ULL << PIN_WAKEUP, ESP_EXT1_WAKEUP_ANY_LOW);
+    esp_sleep_enable_ext1_wakeup(1ULL << PIN_WAKEUP, EXT1_WAKE_MODE);
     esp_deep_sleep_start();
 }
 
@@ -631,72 +665,75 @@ void my_audio_info(Audio::msg_t m) {
             isSpeakingStation = false;
             //hasPendingPlay = true;
             if (!vuMeterAttivo && !inPresetSelectionMode) setLed(LED_PLAYING);
-            logSuSeriale(F("Qui: %s\n"), stations[currentStationIdx].url.c_str());
-            if (!audio.connecttohost(stations[currentStationIdx].url.c_str()))
+            if (!audio.connecttohost(stations[currentStationIdx].url.c_str())) {
+                logSuSeriale(F("[AUDIO] Failed to connect %s...restarting"), stations[currentStationIdx].url.c_str());
+                #ifdef DEBUGGAME
+                Serial.flush();   // evita di perdere il log prima del reset
+                #endif                
                 ESP.restart();
+            }
             streamStartPlayTime = millis(); // <--- Segnamo l'inizio per il periodo di grazia
-            logSuSeriale(F("qui\n"));
         }
     }     
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ArduinoOTA (flash da PlatformIO via rete)
+// ElegantOTA (aggiornamento via browser su http://ESPRetroRadio.local/update)
+// Il WebServer resta spento in riproduzione: parte con il doppio click (STATE_OTA_WAIT)
+// e viene fermato quando si esce dall'attesa OTA.
 // ─────────────────────────────────────────────────────────────────────────────
-void setupOTA() {
-    ArduinoOTA.setHostname("ESPRetroRadio");
-#ifdef OTA_PASSWORD
-    ArduinoOTA.setPassword(OTA_PASSWORD);
-#endif
+unsigned long        otaWaitStartTime     = 0;
+const unsigned long  OTA_WAIT_TIMEOUT_MS  = 10*60000;  // attesa massima avvio OTA prima di riprendere la riproduzione
+unsigned long        otaLastActivity      = 0;
+const unsigned long  OTA_STALL_TIMEOUT_MS = 30000;     // upload interrotto senza onEnd → si torna in attesa
+bool                 otaReady             = false;
 
-    ArduinoOTA.onStart([]() {
+void setupOTA() {
+    if (otaReady) return;   // le route /update vanno registrate una sola volta
+
+    ElegantOTA.onStart([]() {
         audio.stopSong();
         setLed(LED_OTA);
+        otaLastActivity = millis();
         currentState = STATE_OTA;
-        logSuSeriale(F("[OTA] Avvio aggiornamento (%s)\n"),
-                     (ArduinoOTA.getCommand() == U_FLASH) ? "firmware" : "filesystem");
+        logSuSeriale(F("[OTA] Avvio aggiornamento\n"));
     });
 
-    ArduinoOTA.onEnd([]() {
-        setLed(LED_PLAYING);
-        logSuSeriale(F("[OTA] Completato, riavvio\n"));
-    });
-
-    ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    ElegantOTA.onProgress([](size_t current, size_t total) {
         static uint8_t lastPct = 255;
-        uint8_t pct = (total > 0) ? (progress * 100 / total) : 0;
+        otaLastActivity = millis();
+        uint8_t pct = (total > 0) ? (current * 100 / total) : 0;
         if (pct != lastPct) {
             lastPct = pct;
             logSuSeriale(F("[OTA] Progresso: %u%%\n"), pct);
         }
     });
 
-    ArduinoOTA.onError([](ota_error_t error) {
-        setLed(LED_RED);
-        logSuSeriale(F("[OTA] Errore [%u]: "), error);
-        if      (error == OTA_AUTH_ERROR)    logSuSeriale(F("Auth fallita\n"));
-        else if (error == OTA_BEGIN_ERROR)   logSuSeriale(F("Begin fallito\n"));
-        else if (error == OTA_CONNECT_ERROR) logSuSeriale(F("Connessione fallita\n"));
-        else if (error == OTA_RECEIVE_ERROR) logSuSeriale(F("Errore ricezione\n"));
-        else if (error == OTA_END_ERROR)     logSuSeriale(F("Errore end\n"));
-
-        currentState   = STATE_PLAYER;
-        if (!vuMeterAttivo) setLed(LED_PLAYING);
-        hasPendingPlay = true;
-        pendingUrl     = stations[currentStationIdx].url;
+    ElegantOTA.onEnd([](bool success) {
+        if (success) {
+            setLed(LED_PLAYING);
+            logSuSeriale(F("[OTA] Completato, riavvio\n"));   // il riavvio lo fa ElegantOTA.loop()
+        } else {
+            logSuSeriale(F("[OTA] Aggiornamento fallito, torno in attesa\n"));
+            otaWaitStartTime = millis();
+            currentState     = STATE_OTA_WAIT;                 // il server resta attivo per riprovare
+        }
     });
 
-    ArduinoOTA.begin();
-    logSuSeriale(F("[OTA] Pronto su ESPRetroRadio.local\n"));
+    // begin() azzera l'auth: le credenziali vanno passate qui, non con setAuth() prima
+#ifdef OTA_PASSWORD
+    ElegantOTA.begin(&server, "admin", OTA_PASSWORD);
+#else
+    ElegantOTA.begin(&server);
+#endif
+    otaReady = true;
+    logSuSeriale(F("[OTA] Pronto su ESPRetroRadio.local/update\n"));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Setup
 // ─────────────────────────────────────────────────────────────────────────────
 wifi_power_t wifiPWR[11];
-
-unsigned long       otaWaitStartTime    = 0;
-const unsigned long OTA_WAIT_TIMEOUT_MS = 10*60000;  // attesa massima avvio OTA prima di riprendere la riproduzione
 
 void setup() {
     Audio::audio_info_callback = my_audio_info;
@@ -718,7 +755,7 @@ void setup() {
             logSuSeriale(F("[BOOT] Risveglio spurio (disturbo), torno in sleep\n"));
             Serial.flush();
             ledPinSleepHold(true);
-            esp_sleep_enable_ext1_wakeup(1ULL << PIN_WAKEUP, ESP_EXT1_WAKEUP_ANY_LOW);
+            esp_sleep_enable_ext1_wakeup(1ULL << PIN_WAKEUP, EXT1_WAKE_MODE);
             esp_deep_sleep_start();
         }        
         logSuSeriale(F("[BOOT] Wakeup da pulsante, avvio normale\n"));
@@ -728,7 +765,7 @@ void setup() {
         logSuSeriale(F("[BOOT] Power-on da corrente, torno in sleep\n"));
         Serial.flush();
         ledPinSleepHold(true);
-        esp_sleep_enable_ext1_wakeup(1ULL << PIN_WAKEUP, ESP_EXT1_WAKEUP_ANY_LOW);
+        esp_sleep_enable_ext1_wakeup(1ULL << PIN_WAKEUP, EXT1_WAKE_MODE);
         esp_deep_sleep_start();
     }
 
@@ -779,6 +816,7 @@ void setup() {
                 setLed(LED_PLAYING);
             }
         } else if (currentState == STATE_OTA_WAIT) {
+            server.stop();
             currentState   = STATE_PLAYER;
             if (!vuMeterAttivo) setLed(LED_PLAYING);
             hasPendingPlay = true;
@@ -794,8 +832,9 @@ void setup() {
             vuMeterAttivo     = false;
             inPresetSelectionMode = false;
             otaWaitStartTime  = millis();
+            server.begin();   // le route /update sono già registrate da setupOTA()
             currentState      = STATE_OTA_WAIT;
-            logSuSeriale(F("[OTA] In attesa di aggiornamento...\n"));
+            logSuSeriale(F("[OTA] In attesa di aggiornamento su http://ESPRetroRadio.local/update\n"));
         }
     });
 
@@ -906,7 +945,7 @@ void loop() {
 
         case STATE_WIFI_SCAN:
             btnVolume.tick();
-            btnStazioni.tick();
+            //btnStazioni.tick();
             if (currentState == STATE_START_AP) break;
 
             updateWarmupLed(); // NEW: dissolvenza già visibile durante lo scan
@@ -970,7 +1009,7 @@ void loop() {
 
         case STATE_WAITWIFICONNECTION:
             btnVolume.tick();
-            btnStazioni.tick();
+            //btnStazioni.tick();
             if (currentState == STATE_START_AP) break;
 
             updateWarmupLed(); // ── SIMULAZIONE RISCALDAMENTO VALVOLE (non bloccante) ──
@@ -1053,6 +1092,20 @@ void loop() {
             encoderStazioni.tick();
             btnVolume.tick();
             btnStazioni.tick();
+            // ── WATCHDOG WIFI: link caduto (autoReconnect disattivato) → riavvio ──
+            static unsigned long wifiDownSince = 0;
+            if (WiFi.status() == WL_CONNECTED) {
+                wifiDownSince = 0;
+            } else if (wifiDownSince == 0) {
+                wifiDownSince = millis();
+            } else if (millis() - wifiDownSince >= WIFI_LOST_RESTART_MS) {
+                logSuSeriale(F("[WIFI] Link perso da troppo tempo, riavvio...\n"));
+                if (pendingSave) saveState();
+                #ifdef DEBUGGAME
+                Serial.flush();   // evita di perdere il log prima del reset
+                #endif
+                ESP.restart();
+            }
 #ifdef DEBUGGAME
             // ── DIAG: RSSI + stato buffer audio + velocità loop() ──────────────
             diagLoopCounter++;
@@ -1077,32 +1130,26 @@ void loop() {
             // ── WATCHDOG STREAM BLOCCATO ──────────────────────────────────────
             // Se non stiamo parlando (TTS), non siamo in selezione preset e l'audio è attivo:
             if (!isSpeakingStation && !inPresetSelectionMode && !presetBlinkActive && (millis() - streamStartPlayTime > STREAM_GRACE_PERIOD_MS)) {
-                // Verifichiamo se il buffer è completamente vuoto
-                if (audio.inBufferFilled() == 0) {
-                    if (streamStallStartTime == 0) {
-                        streamStallStartTime = millis(); // Inizia a contare il tempo di stallo
-                    } else if (millis() - streamStallStartTime >= STREAM_STALL_TIMEOUT_MS) {
-                        logSuSeriale(F("[WATCHDOG] Stream bloccato (buffer vuoto da troppi secondi). Riavvio connessione...\n"));
-                        
-                        // Resetta il timer del watchdog
-                        streamStallStartTime = 0;
-                        
-                        // Ferma la canzone corrente e forza la riconnessione alla stazione attiva
-                        audio.stopSong();
-                        delay(100);
-                        hasPendingPlay = true;
-                        pendingUrl = stations[currentStationIdx].url;
-                    }
-                } else {
-                    // Il buffer si è riempito o sta ricevendo dati: azzeriamo il timer
-                    streamStallStartTime = 0;
+                uint32_t filled = audio.inBufferFilled();
+                // Un buffer che sta lavorando cambia di continuo: se il valore resta identico è fermo
+                if (filled != lastBufferFilled) {
+                    lastBufferFilled     = filled;
+                    streamStallStartTime = millis();   // c'è movimento: riparte il conteggio
+                } else if (millis() - streamStallStartTime >= STREAM_STALL_TIMEOUT_MS) {
+                    logSuSeriale(F("[WATCHDOG] Buffer fermo a %u (free=%u) rssi=%d wifi=%d. Riavvio connessione...\n"),
+                                (unsigned)filled, (unsigned)audio.inBufferFree(), WiFi.RSSI(), (int)WiFi.status());
+
+                    // Resetta il timer del watchdog
+                    streamStallStartTime = millis();
+
+                    // Ferma la canzone corrente e forza la riconnessione alla stazione attiva
+                    audio.stopSong();
+                    delay(100);
+                    hasPendingPlay = true;
+                    pendingUrl = stations[currentStationIdx].url;
                 }
             } else {
-                streamStallStartTime = 0;
-            }
-
-            if (vuMeterAttivo && !isSpeakingStation && !presetBlinkActive && !inPresetSelectionMode) { 
-                //aggiornaLedVuMeter(audio.getVUlevel());
+                streamStallStartTime = millis();   // watchdog disattivato: il conteggio riparte da zero alla riattivazione
             }
 
             tickPresetBlink();
@@ -1215,13 +1262,15 @@ void loop() {
 
         case STATE_OTA_WAIT:
             btnStazioni.tick();
-            ArduinoOTA.handle();
+            server.handleClient();
+            ElegantOTA.loop();
             if (millis() - lastBlinkTime >= 300) {
                 lastBlinkTime = millis();
                 blinkState = !blinkState;
                 setLed(blinkState ? LED_MAGENTA : LED_OFF);
             }
             if (millis() - otaWaitStartTime >= OTA_WAIT_TIMEOUT_MS) {
+                server.stop();
                 currentState   = STATE_PLAYER;
                 if (!vuMeterAttivo) setLed(LED_PLAYING);
                 hasPendingPlay = true;
@@ -1232,7 +1281,12 @@ void loop() {
             break;
 
         case STATE_OTA:
-            ArduinoOTA.handle();
+            server.handleClient();
+            ElegantOTA.loop();
+            if (millis() - otaLastActivity >= OTA_STALL_TIMEOUT_MS) {
+                otaWaitStartTime = millis();
+                currentState     = STATE_OTA_WAIT;   // upload interrotto: si riprova dall'attesa
+            }
             delay(2);
             break;
 
@@ -1289,7 +1343,7 @@ bool loadStations() {
 
     stations.clear();
     stations.push_back({"Radio Deejay", "http://streamcdnb1-4c4b867c89244861ac216426883d1ad0.msvdn.net/radiodeejay/radiodeejay/play1.m3u8", "en"});
-    stations.push_back({"Controradio", "http://streaming.controradio.it:8190/;?type=http&nocache=76494", "it"});
+    stations.push_back({"Controradio", "https://s4.yesstreaming.net:17199/stream", "it"});
     stations.push_back({"Virgin Radio", "http://icy.unitedradio.it/Virgin.mp3", "en"});
     stations.push_back({"Mitology", "http://onair15.xdevel.com:9120/;stream.mp3", "en"});
     stations.push_back({"BBC World Service", "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service", "en"});
