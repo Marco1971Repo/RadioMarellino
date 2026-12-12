@@ -1343,20 +1343,13 @@ bool loadStations() {
 
     stations.clear();
     stations.push_back({"Radio Deejay", "http://streamcdnb1-4c4b867c89244861ac216426883d1ad0.msvdn.net/radiodeejay/radiodeejay/play1.m3u8", "en"});
-    stations.push_back({"Controradio", "https://s4.yesstreaming.net:17199/stream", "it"});
     stations.push_back({"Virgin Radio", "http://icy.unitedradio.it/Virgin.mp3", "en"});
-    stations.push_back({"Mitology", "http://onair15.xdevel.com:9120/;stream.mp3", "en"});
-    stations.push_back({"BBC World Service", "http://stream.live.vc.bbcmedia.co.uk/bbc_world_service", "en"});
-    stations.push_back({"Virgin Rock 80", "http://icy.unitedradio.it/VirginRock80.mp3", "en"});
-    stations.push_back({"Virgin Rock 90", "http://icy.unitedradio.it/Virgin_03.mp3", "en"});
-    stations.push_back({"Virgin Classic Rock", "http://icy.unitedradio.it/VirginRockClassics.mp3", "en"});
-    stations.push_back({"Deejay 80", "http://streamcdnf25-4c4b867c89244861ac216426883d1ad0.msvdn.net/webradio/deejay80/live.m3u8", "en"});
-    stations.push_back({"On The Road", "http://streamcdnm5-4c4b867c89244861ac216426883d1ad0.msvdn.net/webradio/deejayontheroad/live.m3u8", "en"});
-    stations.push_back({"Tropical Pizza", "http://streamcdnm12-4c4b867c89244861ac216426883d1ad0.msvdn.net/webradio/deejaytropicalpizza/live.m3u8", "it"});
     stations.push_back({"RTL 102.5", "https://dd782ed59e2a4e86aabf6fc508674b59.msvdn.net/live/S97044836/tbbP8T1ZRPBL/playlist_audio.m3u8", "it"});
     stations.push_back({"Radio 105", "http://icecast.unitedradio.it/Radio105.mp3", "it"});
     stations.push_back({"Subasio", "http://icy.unitedradio.it/Subasio.mp3", "it"});
     stations.push_back({"M2O", "http://streamcdnf26-4c4b867c89244861ac216426883d1ad0.msvdn.net/radiom2o/radiom2o/play1.m3u8", "it"});
+    stations.push_back({"Mitology", "http://onair15.xdevel.com:9120/;stream.mp3", "en"});
+    stations.push_back({"Controradio", "https://s4.yesstreaming.net:17199/stream", "it"});        
 
     // Salva le stazioni di default su memoria flash per i successivi riavvii
     return saveStationsToFS();
