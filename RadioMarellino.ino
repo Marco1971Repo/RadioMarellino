@@ -12,7 +12,7 @@
 #include <ESPmDNS.h>
 #include <ElegantOTA.h>
 // ── Versione Firmware ─────────────────────────────────────────────────────────
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.3.1"
 // ── Struttura stazione ────────────────────────────────────────────────────────
 struct Station {
     String name;
@@ -71,8 +71,8 @@ std::vector<Station> stations;
     //Pin wakeup deep sleep
     #define PIN_WAKEUP  9
     // ── LED RGB WS2812B ───────────────────────────────────────────────────────────
-    #define PIN_LED_RGB  48 //48 //7
-    #define NUM_LEDS     1 //1  //8
+    #define PIN_LED_RGB  7 //48 //7
+    #define NUM_LEDS     8 //1  //8
 #endif
 #if defined(ARDUINO_YB_ESP32_S3_AMP)
     // ── Pin Encoder Volume (KY-040) ───────────────────────────────────────────────
