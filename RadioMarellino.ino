@@ -71,8 +71,8 @@ std::vector<Station> stations;
     //Pin wakeup deep sleep
     #define PIN_WAKEUP  9
     // ── LED RGB WS2812B ───────────────────────────────────────────────────────────
-    #define PIN_LED_RGB  7 //48 //7
-    #define NUM_LEDS     8 //1  //8
+    #define PIN_LED_RGB  48 //48 //7
+    #define NUM_LEDS     1 //1  //8
 #endif
 #if defined(ARDUINO_YB_ESP32_S3_AMP)
     // ── Pin Encoder Volume (KY-040) ───────────────────────────────────────────────
@@ -87,8 +87,8 @@ std::vector<Station> stations;
     //Pin wakeup deep sleep
     #define PIN_WAKEUP  9
     // ── LED RGB WS2812B ───────────────────────────────────────────────────────────
-    #define PIN_LED_RGB  7 //48
-    #define NUM_LEDS     8 //1
+    #define PIN_LED_RGB  48 //7 //48
+    #define NUM_LEDS     1 //8 //1
 #endif
 Adafruit_NeoPixel rgb(NUM_LEDS, PIN_LED_RGB, NEO_GRB + NEO_KHZ800);
 
@@ -142,7 +142,7 @@ struct AudioPreset {
 const AudioPreset defaultAudioPresets[] = {
     { "Flat",            0.0f,  0.0f,  0.0f, 0xFFFFFF },  // bianco
     { "Pure Evoke",      5.0f, -4.0f,  4.0f, 0x00BFFF },  // azzurro
-    { "Warm Vintage",    3.0f,  1.0f, -1.0f, 0xFFD700 },  // oro
+    { "Warm Vintage",    4.0f,  2.0f,  1.0f, 0xFFD700 },  // oro
     { "Rock Overdrive",  4.0f, -1.0f,  3.5f, 0xFF0000 },  // rosso
     { "Parlato",        -3.0f,  4.0f, -2.0f, 0x8A2BE2 },  // viola
 };
@@ -672,6 +672,7 @@ void my_audio_info(Audio::msg_t m) {
                 #endif                
                 ESP.restart();
             }
+            audio.setTone(eqLow, eqMid, eqHigh);
             streamStartPlayTime = millis(); // <--- Segnamo l'inizio per il periodo di grazia
         }
     }     
